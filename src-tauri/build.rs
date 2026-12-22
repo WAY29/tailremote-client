@@ -1,8 +1,12 @@
 fn main() {
     #[cfg(feature = "desktop")]
     {
-        let manifest =
-            tauri_build::AppManifest::new().commands(&["discover", "open_session", "set_keyboard"]);
+        let manifest = tauri_build::AppManifest::new().commands(&[
+            "discover",
+            "open_session",
+            "session_connected",
+            "set_keyboard",
+        ]);
         tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
             .expect("build Tauri resources");
     }

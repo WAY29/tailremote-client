@@ -4,9 +4,12 @@
 mod win_key;
 
 use serde::{Deserialize, Serialize};
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Mutex,
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
 };
 use tailremote_client::{
     connection_url,
@@ -34,6 +37,7 @@ struct Keyboard {
 }
 
 type KeyboardScript = Mutex<String>;
+type PendingSessions = Mutex<HashMap<String, (String, Channel<String>)>>;
 
 #[tauri::command]
 fn set_keyboard(app: AppHandle, settings: Keyboard) -> Result<(), String> {
@@ -66,7 +70,25 @@ async fn discover(
 }
 
 #[tauri::command]
-async fn open_session(app: AppHandle, address: String) -> Result<String, String> {
+fn session_connected(view: tauri::WebviewWindow) -> Result<(), &'static str> {
+    // The viewer can only signal its own session once. It never supplies the address.
+    let pending = view
+        .state::<PendingSessions>()
+        .lock()
+        .unwrap()
+        .remove(view.label());
+    if let Some((origin, channel)) = pending {
+        channel.send(origin).map_err(|_| "无法通知主窗口")?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_session(
+    app: AppHandle,
+    address: String,
+    on_connected: Channel<String>,
+) -> Result<(), String> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let url = connection_url(&address)?;
     let title = format!("{} · TailRemote", url.host_str().unwrap_or_default());
@@ -75,7 +97,7 @@ async fn open_session(app: AppHandle, address: String) -> Result<String, String>
     let label = format!("viewer-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     #[cfg(windows)]
     let vpn = discovery::verified_vpn_endpoint(&url).await;
-    let builder = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
         .title(title)
         .inner_size(1200.0, 780.0)
         .min_inner_size(480.0, 320.0)
@@ -117,12 +139,18 @@ async fn open_session(app: AppHandle, address: String) -> Result<String, String>
     } else {
         builder
     };
-    let _viewer = builder
-        .build()
-        .map_err(|_| "无法打开会话窗口，请检查系统 WebView 和主机地址")?;
+    let pending = app.state::<PendingSessions>();
+    pending
+        .lock()
+        .unwrap()
+        .insert(label.clone(), (saved_address, on_connected));
+    let _viewer = builder.build().map_err(|_| {
+        pending.lock().unwrap().remove(&label);
+        "无法打开会话窗口，请检查系统 WebView 和主机地址"
+    })?;
     #[cfg(windows)]
     win_key::attach(&_viewer, vpn).map_err(|_| "会话已打开，但无法初始化按键和剪贴板")?;
-    Ok(saved_address)
+    Ok(())
 }
 
 fn main() {
@@ -134,7 +162,18 @@ fn main() {
         }
         return;
     }
-    let builder = tauri::Builder::default().manage(KeyboardScript::default());
+    let builder = tauri::Builder::default()
+        .manage(KeyboardScript::default())
+        .manage(PendingSessions::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window
+                    .state::<PendingSessions>()
+                    .lock()
+                    .unwrap()
+                    .remove(window.label());
+            }
+        });
     // AppKit dispatches menu shortcuts before WKWebView sees the event. Keep
     // the normal Edit menu for the launcher, not for the remote desktop.
     #[cfg(target_os = "macos")]
@@ -154,6 +193,7 @@ fn main() {
     builder
         .invoke_handler(tauri::generate_handler![
             open_session,
+            session_connected,
             discover,
             set_keyboard
         ])

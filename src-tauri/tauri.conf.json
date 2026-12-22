@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "TailRemote Client",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "identifier": "com.longlone.tailremote-client",
   "build": {
     "frontendDist": "../web"
@@ -26,6 +26,13 @@
           "identifier": "launcher",
           "windows": ["main"],
           "permissions": ["allow-discover", "allow-open-session", "allow-set-keyboard"]
+        },
+        {
+          "identifier": "viewer-connection",
+          "webviews": ["viewer-*"],
+          "local": false,
+          "remote": { "urls": ["http://*:*/*", "https://*:*/*"] },
+          "permissions": ["allow-session-connected"]
         }
       ]
     }

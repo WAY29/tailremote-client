@@ -26,7 +26,7 @@
     <form id="connect" class="panel">
       <div class="row">
         <label for="address">快速连接</label>
-        <label class="remember" title="连接新设备时只保存主机地址，不保存访问码"><input type="checkbox" id="remember" checked>保存设备地址</label>
+        <label class="remember" title="只保存主机地址，不保存分享链接中的访问码"><input type="checkbox" id="remember" checked>连接成功后加入我的设备</label>
       </div>
       <div class="row address-row">
         <div class="address-field">
@@ -38,17 +38,20 @@
       <p id="error" role="alert" hidden></p>
     </form>
     <section aria-labelledby="devices-heading">
+      <h2 class="section-head" id="devices-heading">我的设备 <span class="count" id="count">0</span></h2>
+      <div class="panel">
+        <div id="devices"></div>
+        <p class="empty" id="empty" role="status">连接成功后，设备会显示在这里。</p>
+      </div>
+    </section>
+    <section aria-labelledby="discovered-heading">
       <div class="row section-head">
-        <h2 id="devices-heading">我的设备 <span id="count">0</span></h2>
+        <h2 id="discovered-heading">发现的设备 <span class="count" id="discovered-count">0</span></h2>
         <button id="refresh-button" class="subtle"><svg><use href="#refresh"/></svg>刷新</button>
       </div>
       <div class="panel">
-        <div id="devices"></div>
-        <div id="empty" role="status">
-          <span class="signal"><svg><use href="#monitor"/></svg></span>
-          <h3>还没有发现设备</h3>
-          <p>确保主机已开启 TailRemote，也可以在上方直接粘贴连接链接。</p>
-        </div>
+        <div id="discovered"></div>
+        <p class="empty" id="discovered-empty" role="status">暂未发现新设备，也可以在上方粘贴连接链接。</p>
       </div>
       <p id="warnings" role="status" hidden></p>
     </section>
@@ -60,7 +63,7 @@
       <div class="details"><h3></h3><p></p></div>
       <span class="state"></span>
       <button class="join">连接</button>
-      <button class="forget subtle" aria-label="移除已保存地址" title="移除已保存地址"><svg><use href="#trash"/></svg></button>
+      <button class="forget subtle" aria-label="从我的设备移除" title="从我的设备移除"><svg><use href="#trash"/></svg></button>
     </article>
   </template>
 

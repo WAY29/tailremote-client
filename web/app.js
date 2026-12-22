@@ -22,46 +22,58 @@ function message(id, text) {
   $(id).hidden = !text;
 }
 
-function render() {
-  const rows = [];
-  for (const device of devices.values()) {
-    const { origin, name, state, source, latency } = device;
-    const row = $('device').content.firstElementChild.cloneNode(true);
-    const info = [source, origin, latency == null ? null : `${latency} ms`].filter(Boolean).join(' · ');
-    row.querySelector('h3').textContent = name;
-    row.querySelector('p').textContent = info;
-    row.querySelector('p').title = info;
-    const badge = row.querySelector('.state');
-    if (states[state]) {
-      badge.textContent = states[state];
-      badge.classList.add(state);
-    } else {
-      badge.hidden = true;
-    }
-    row.querySelector('.join').onclick = () => connect(origin);
-    const forget = row.querySelector('.forget');
-    forget.hidden = !saved.has(origin);
-    forget.onclick = () => {
-      saved.delete(origin);
-      localStorage.setItem('hosts', JSON.stringify([...saved]));
-      devices.delete(origin);
-      render();
-    };
-    rows.push(row);
+function saveHosts() {
+  try { localStorage.setItem('hosts', JSON.stringify([...saved])); }
+  catch { message('error', '无法保存设备列表，本次更改仅在当前窗口有效。'); }
+  refresh();
+}
+
+function deviceRow({ origin, name, state, source, latency }) {
+  const row = $('device').content.firstElementChild.cloneNode(true);
+  const info = [source, origin, latency == null ? null : `${latency} ms`].filter(Boolean).join(' · ');
+  row.querySelector('h3').textContent = name;
+  row.querySelector('p').textContent = info;
+  row.querySelector('p').title = info;
+  const badge = row.querySelector('.state');
+  if (states[state]) {
+    badge.textContent = states[state];
+    badge.classList.add(state);
+  } else {
+    badge.hidden = true;
   }
-  $('count').textContent = rows.length;
-  $('empty').hidden = rows.length > 0;
-  $('devices').replaceChildren(...rows);
+  row.querySelector('.join').onclick = () => connect(origin);
+  const forget = row.querySelector('.forget');
+  forget.hidden = !saved.has(origin);
+  forget.onclick = () => {
+    saved.delete(origin);
+    devices.delete(origin);
+    saveHosts();
+  };
+  return row;
+}
+
+function render() {
+  const mine = [];
+  const found = [];
+  for (const [origin, name] of saved) {
+    mine.push(deviceRow(devices.get(origin) ?? { origin, name, source: '已保存' }));
+  }
+  for (const device of devices.values()) {
+    if (!saved.has(device.origin)) found.push(deviceRow(device));
+  }
+  $('count').textContent = mine.length;
+  $('empty').hidden = mine.length > 0;
+  $('devices').replaceChildren(...mine);
+  $('discovered-count').textContent = found.length;
+  $('discovered-empty').hidden = found.length > 0;
+  $('discovered').replaceChildren(...found);
 }
 
 async function refresh() {
+  render();
   if (refreshing) { refreshAgain = true; return; }
   refreshing = true;
-  const seen = new Set(saved.keys());
-  for (const [origin, name] of saved) {
-    if (!devices.has(origin)) devices.set(origin, { origin, name, source: '已保存' });
-  }
-  render();
+  const seen = new Set();
   const onDevice = new Channel();
   onDevice.onmessage = device => {
     const { origin } = device;
@@ -89,15 +101,16 @@ async function refresh() {
 async function connect(address) {
   message('error', '');
   const remember = $('remember').checked;
+  const onConnected = new Channel();
+  onConnected.onmessage = origin => {
+    if (!remember || saved.has(origin)) return;
+    const name = devices.get(origin)?.name || new URL(origin).hostname;
+    saved.set(origin, name);
+    saveHosts();
+  };
   try {
-    const origin = await invoke('open_session', { address });
+    await invoke('open_session', { address, onConnected });
     $('address').value = '';
-    if (remember && !saved.has(origin)) {
-      const name = devices.get(origin)?.name || new URL(origin).hostname;
-      saved.set(origin, name);
-      localStorage.setItem('hosts', JSON.stringify([...saved]));
-      refresh();
-    }
   } catch (err) { message('error', String(err)); }
 }
 

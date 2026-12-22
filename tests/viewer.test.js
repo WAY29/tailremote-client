@@ -28,6 +28,9 @@ async function viewer(platform = 'macos', keyboard, auth = {}, webview) {
     getModifierState() { return false; }
   }
   const dom = { stage, connection: { hidden: true, style: {} }, panel: { open: false }, screen: new EventTarget(), ...auth };
+  const signals = [];
+  window.__TAURI__ = { core: { invoke: async (...args) => signals.push(args) } };
+  let changed;
   document.getElementById = id => dom[id];
   document.createElement = () => ({ style: {}, append() {}, setAttribute() {}, remove() {} });
   const localStorage = { getItem: () => null };
@@ -36,7 +39,7 @@ async function viewer(platform = 'macos', keyboard, auth = {}, webview) {
     window, document, navigator: { keyboard }, localStorage, Event, KeyboardEvent, URL, location: new URL('http://10.8.0.3:7444/'),
     queueMicrotask, setTimeout(fn, ms) { timers.set(ms, fn); return ms; }, clearTimeout(ms) { timers.delete(ms); },
     fetch: async () => ({ ok: true, json: async () => ({ platform }) }),
-    MutationObserver: class { observe() {} },
+    MutationObserver: class { constructor(callback) { changed = callback; } observe() {} },
   });
   document.dispatchEvent(new Event('DOMContentLoaded'));
   set(defaults);
@@ -48,8 +51,28 @@ async function viewer(platform = 'macos', keyboard, auth = {}, webview) {
     window.dispatchEvent(e);
     return e;
   }
-  return { send, set, dom, localStorage, window, document, notices, timers };
+  return { send, set, dom, localStorage, window, document, notices, timers, signals, changed };
 }
+
+test('only a playing remote picture with the connection overlay gone reports success, once', async () => {
+  for (const overlayFirst of [true, false]) {
+    const { dom, signals, changed } = await viewer('macos', null, { connection: { hidden: false } });
+    const playing = () => dom.screen.dispatchEvent(new Event('playing'));
+    assert.deepEqual(signals, []);
+    dom.connection.hidden = overlayFirst;
+    changed();
+    Object.assign(dom.screen, { srcObject: {}, readyState: 1, videoWidth: 0 });
+    playing();
+    assert.deepEqual(signals, []);
+    Object.assign(dom.screen, { readyState: 2, videoWidth: 1920 });
+    playing();
+    assert.equal(signals.length, overlayFirst ? 1 : 0);
+    dom.connection.hidden = true;
+    changed();
+    playing();
+    assert.deepEqual(signals, [['session_connected']]);
+  }
+});
 
 test('Win capture only forwards inside a focused remote stage and clears on blur', async () => {
   const focus = [];

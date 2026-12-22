@@ -45,11 +45,8 @@ main { padding: 28px 0 36px; }
 .address-row button { width: 112px; height: 44px; }
 #error, #warnings { margin-top: 12px; color: #a34814; }
 .section-head { margin: 23px 0 10px; }
-#count { font: 600 12px/20px system-ui; padding: 0 7px; border-radius: 8px; color: #51617d; background: #e7ecf5; }
-#empty { min-height: 220px; display: grid; justify-items: center; align-content: center; gap: 5px; text-align: center; padding: 30px; }
-.signal, .device-icon { color: var(--blue); background: var(--wash); display: grid; place-items: center; }
-.signal { width: 56px; height: 56px; border-radius: 50%; box-shadow: 0 0 0 8px #f6f9ff; margin-bottom: 17px; }
-.signal svg { width: 27px; height: 27px; stroke-width: 1.6; }
+.count { font: 600 12px/20px system-ui; padding: 0 7px; border-radius: 8px; color: #51617d; background: #e7ecf5; }
+.empty { text-align: center; padding: 21px 16px; }
 .switch-row, .remember, .lock { cursor: pointer; }
 input[type=checkbox] { cursor: pointer; margin: 0; accent-color: var(--blue); }
 input[role=switch] { appearance: none; background: #b6c0d0; padding: 3px; width: 35px; height: 20px; border-radius: 20px; }
@@ -58,7 +55,7 @@ input[role=switch]:checked { background: var(--blue); }
 input[role=switch]:checked::before { transform: translateX(15px); }
 article.row { padding: 18px 16px 18px 22px; gap: 14px; }
 article + article { border-top: 1px solid var(--line); }
-.device-icon { width: 42px; height: 42px; border-radius: 12px; }
+.device-icon { color: var(--blue); background: var(--wash); display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; }
 .device-icon svg { width: 22px; height: 22px; }
 .details { flex: 1; min-width: 0; }
 .details > * { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }

@@ -296,6 +296,17 @@
     connection = document.getElementById('connection');
     const video = document.getElementById('screen');
     if (!stage || !connection || !video) return;
+    // The viewer hides its overlay in onplaying. Either notification can arrive first.
+    let connected = false;
+    function reportConnection() {
+      if (connected || !connection.hidden || !video.srcObject || video.paused || video.ended
+          || !(video.videoWidth > 0 && video.readyState >= 2)) return;
+      connected = true;
+      window.__TAURI__.core.invoke('session_connected').catch(() => {
+        connected = false;
+        notify('未能将连接状态同步到主窗口');
+      });
+    }
     enableShareLinkPaste();
     installWinKeys();
     for (const type of ['keydown', 'keyup', 'mousedown', 'mouseup', 'mousemove', 'wheel']) {
@@ -312,7 +323,9 @@
     window.addEventListener('pagehide', () => { syncWin(false); releaseKeys(); });
     document.addEventListener('fullscreenchange', releaseKeys);
     video.addEventListener('playing', detectHost);
+    video.addEventListener('playing', reportConnection);
     const sessionState = new MutationObserver(() => {
+      reportConnection();
       if (!inSession()) releaseKeys();
       detectHost();
       syncLock();
@@ -333,6 +346,7 @@
       }
     });
     window.addEventListener('focus', () => { syncLock(); syncWin(); });
+    reportConnection();
     detectHost();
   }, { once: true });
 })();
