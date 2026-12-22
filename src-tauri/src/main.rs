@@ -153,6 +153,33 @@ async fn open_session(
     Ok(())
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+fn activate_launcher(app: &AppHandle) {
+    // WebView2 window creation must not block the native event callback.
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Concurrent launches must not both see a missing launcher and rebuild it.
+        static ACTIVATING: Mutex<()> = Mutex::new(());
+        let Ok(_guard) = ACTIVATING.try_lock() else {
+            return;
+        };
+        if let Some(main) = app.get_webview_window("main") {
+            if let Err(err) = main.unminimize().and_then(|_| main.set_focus()) {
+                eprintln!("Unable to focus the launcher: {err}");
+            }
+        } else if !app.webview_windows().is_empty() {
+            // The launcher was closed while a remote session stayed open.
+            if let Some(config) = app.config().app.windows.iter().find(|w| w.label == "main") {
+                if let Err(err) =
+                    WebviewWindowBuilder::from_config(&app, config).and_then(|b| b.build())
+                {
+                    eprintln!("Unable to reopen the launcher: {err}");
+                }
+            }
+        }
+    });
+}
+
 fn main() {
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--viewer-keys")) {
@@ -162,7 +189,13 @@ fn main() {
         }
         return;
     }
-    let builder = tauri::Builder::default()
+    // The per-viewer keyboard worker above is not another desktop instance.
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        activate_launcher(app);
+    }));
+    let builder = builder
         .manage(KeyboardScript::default())
         .manage(PendingSessions::default())
         .on_window_event(|window, event| {
@@ -190,13 +223,37 @@ fn main() {
             }
         }
     });
-    builder
+    let app = builder
         .invoke_handler(tauri::generate_handler![
             open_session,
             session_connected,
             discover,
             set_keyboard
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("start TailRemote Client");
+    // Finder reopens the running app. Lock before window creation for concurrent
+    // direct launches, too. The OS releases the lock even after a crash.
+    #[cfg(target_os = "macos")]
+    let _instance = {
+        let dir = app.path().app_local_data_dir().expect("locate app data");
+        std::fs::create_dir_all(&dir).expect("create app data directory");
+        let file = std::fs::File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(dir.join("instance.lock"))
+            .expect("open instance lock");
+        match file.try_lock() {
+            Ok(()) => file,
+            Err(std::fs::TryLockError::WouldBlock) => return,
+            Err(err) => panic!("Unable to lock app instance: {err}"),
+        }
+    };
+    app.run(|_app, _event| {
+        #[cfg(target_os = "macos")]
+        if matches!(_event, tauri::RunEvent::Reopen { .. }) {
+            activate_launcher(_app);
+        }
+    });
 }
