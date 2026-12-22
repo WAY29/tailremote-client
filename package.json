@@ -1,0 +1,15 @@
+{
+  "name": "tailremote-client",
+  "version": "0.1.7",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "build:portable": "tauri build --no-bundle --target x86_64-pc-windows-msvc",
+    "test": "node --test && cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --lib"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}

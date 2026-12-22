@@ -1,0 +1,162 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod win_key;
+
+use serde::{Deserialize, Serialize};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Mutex,
+};
+use tailremote_client::{
+    connection_url,
+    discovery::{self, Device},
+};
+use tauri::{
+    ipc::Channel,
+    webview::{NewWindowResponse, PageLoadEvent},
+    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder,
+};
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+enum Modifier {
+    Meta,
+    Alt,
+    Control,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Keyboard {
+    enabled: bool,
+    mapping: [Modifier; 3],
+    lock_fullscreen: bool,
+}
+
+type KeyboardScript = Mutex<String>;
+
+#[tauri::command]
+fn set_keyboard(app: AppHandle, settings: Keyboard) -> Result<(), String> {
+    let [a, b, c] = settings.mapping;
+    if a == b || a == c || b == c {
+        return Err("三个修饰键不能重复".into());
+    }
+    let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
+    let script =
+        format!("window.dispatchEvent(new CustomEvent('tr:keyboard', {{ detail: {json} }}))");
+    *app.state::<KeyboardScript>().lock().unwrap() = script.clone();
+    for (label, window) in app.webview_windows() {
+        if label.starts_with("viewer-") {
+            window.eval(&script).map_err(|_| "按键设置未能同步到会话")?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn discover(
+    saved: Vec<String>,
+    include_vpn: bool,
+    on_device: Channel<Device>,
+) -> Result<Vec<String>, String> {
+    discovery::discover(saved, include_vpn, |device| {
+        let _ = on_device.send(device);
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_session(app: AppHandle, address: String) -> Result<String, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let url = connection_url(&address)?;
+    let title = format!("{} · TailRemote", url.host_str().unwrap_or_default());
+    let origin = url.origin();
+    let saved_address = origin.ascii_serialization();
+    let label = format!("viewer-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    #[cfg(windows)]
+    let vpn = discovery::verified_vpn_endpoint(&url).await;
+    let builder = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(url))
+        .title(title)
+        .inner_size(1200.0, 780.0)
+        .min_inner_size(480.0, 320.0)
+        .profile_identifier(*b"TailRemoteViewer")
+        .browser_extensions_enabled(false)
+        .browser_accelerator_keys(false)
+        .zoom_hotkeys_enabled(false)
+        .devtools(false)
+        .disable_drag_drop_handler()
+        .on_navigation(move |next| {
+            #[cfg(windows)]
+            if vpn.is_some() && discovery::vpn_http_endpoint(next) != vpn {
+                return false;
+            }
+            matches!(next.scheme(), "http" | "https") && next.origin() == origin
+        })
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .initialization_script(include_str!("viewer.js"))
+        .on_page_load(|view, payload| {
+            if let PageLoadEvent::Finished = payload.event() {
+                let script = view.state::<KeyboardScript>().lock().unwrap().clone();
+                if !script.is_empty() && view.eval(&script).is_err() {
+                    eprintln!("Unable to initialize keyboard mapping");
+                }
+            }
+        });
+    #[cfg(windows)]
+    let builder = if let Some(endpoint) = vpn {
+        // WebView2 shares browser arguments by data directory, not by profile.
+        let dir = app
+            .path()
+            .app_local_data_dir()
+            .map_err(|_| "无法确定会话数据目录")?
+            .join("vpn")
+            .join(endpoint.to_string().replace(':', "_"));
+        builder.data_directory(dir).additional_browser_args(&format!(
+            "--autoplay-policy=no-user-gesture-required --unsafely-treat-insecure-origin-as-secure={saved_address}"
+        ))
+    } else {
+        builder
+    };
+    let _viewer = builder
+        .build()
+        .map_err(|_| "无法打开会话窗口，请检查系统 WebView 和主机地址")?;
+    #[cfg(windows)]
+    win_key::attach(&_viewer, vpn).map_err(|_| "会话已打开，但无法初始化按键和剪贴板")?;
+    Ok(saved_address)
+}
+
+fn main() {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--viewer-keys")) {
+        if let Err(err) = win_key::worker() {
+            eprintln!("Keyboard worker: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let builder = tauri::Builder::default().manage(KeyboardScript::default());
+    // AppKit dispatches menu shortcuts before WKWebView sees the event. Keep
+    // the normal Edit menu for the launcher, not for the remote desktop.
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_window_event(|window, event| {
+        if matches!(event, tauri::WindowEvent::Focused(true)) {
+            let app = window.app_handle();
+            let result = if window.label() == "main" {
+                tauri::menu::Menu::default(app).and_then(|menu| app.set_menu(menu))
+            } else {
+                app.remove_menu()
+            };
+            if result.is_err() {
+                eprintln!("Unable to switch application shortcuts");
+            }
+        }
+    });
+    builder
+        .invoke_handler(tauri::generate_handler![
+            open_session,
+            discover,
+            set_keyboard
+        ])
+        .run(tauri::generate_context!())
+        .expect("start TailRemote Client");
+}

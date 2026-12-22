@@ -1,0 +1,47 @@
+[package]
+name = "tailremote-client"
+version = "0.1.7"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "tailremote-client"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:webview2-com", "dep:windows-core"]
+
+[build-dependencies]
+tauri-build = { version = "2", optional = true, features = [] }
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2.13", optional = true, features = [] }
+tokio = { version = "1", features = ["macros", "process", "rt", "sync", "time"] }
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = { version = "0.39", optional = true }
+windows-core = { version = "0.62", optional = true }
+windows-sys = { version = "0.61", features = [
+    "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock",
+    "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+reqwest = { version = "0.12", default-features = false }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>TailRemote Client</title>
+  <link rel="stylesheet" href="app.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2.5"/><path d="M12 17v4m-4 0h8"/></symbol>
+    <symbol id="keyboard" viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="2.5"/><path d="M5.5 9h.1m3.2 0h.1m3.1 0h.1m3.2 0h.1m3.1 0h.1M5.5 12h.1m3.2 0h.1m3.1 0h.1m3.2 0h.1m3.1 0h.1M8 15h8"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8.2 8.2 0 0 0-14-4L3 9m0-5v5h5m-4 5a8.2 8.2 0 0 0 14 4l3-3m0 5v-5h-5"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18m-15 0 1 14h10l1-14M9 6V3h6v3m-5 4v6m4-6v6"/></symbol>
+  </svg>
+  <header><div class="wrap row">
+    <h1><img src="app.png" alt="" width="44" height="44">TailRemote</h1>
+    <label class="switch-row" title="Windows 可直接发现 WireGuard 和 ZeroTier 已知的设备。已安装的 Tailscale、EasyTier、NetBird 工具可补充节点。只在有权访问的网络开启。">
+      发现 Tailscale 和 VPN 设备<input type="checkbox" role="switch" id="vpn">
+    </label>
+    <button id="settings-button"><svg><use href="#keyboard"/></svg>按键设置</button>
+  </div></header>
+  <main class="wrap">
+    <form id="connect" class="panel">
+      <div class="row">
+        <label for="address">快速连接</label>
+        <label class="remember" title="连接新设备时只保存主机地址，不保存访问码"><input type="checkbox" id="remember" checked>保存设备地址</label>
+      </div>
+      <div class="row address-row">
+        <div class="address-field">
+          <svg><use href="#monitor"/></svg>
+          <input type="text" id="address" required maxlength="4096" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="输入 IP、主机名或粘贴 TailRemote 链接">
+        </div>
+        <button class="primary">连接<svg><use href="#arrow"/></svg></button>
+      </div>
+      <p id="error" role="alert" hidden></p>
+    </form>
+    <section aria-labelledby="devices-heading">
+      <div class="row section-head">
+        <h2 id="devices-heading">我的设备 <span id="count">0</span></h2>
+        <button id="refresh-button" class="subtle"><svg><use href="#refresh"/></svg>刷新</button>
+      </div>
+      <div class="panel">
+        <div id="devices"></div>
+        <div id="empty" role="status">
+          <span class="signal"><svg><use href="#monitor"/></svg></span>
+          <h3>还没有发现设备</h3>
+          <p>确保主机已开启 TailRemote，也可以在上方直接粘贴连接链接。</p>
+        </div>
+      </div>
+      <p id="warnings" role="status" hidden></p>
+    </section>
+  </main>
+
+  <template id="device">
+    <article class="row">
+      <span class="device-icon"><svg><use href="#monitor"/></svg></span>
+      <div class="details"><h3></h3><p></p></div>
+      <span class="state"></span>
+      <button class="join">连接</button>
+      <button class="forget subtle" aria-label="移除已保存地址" title="移除已保存地址"><svg><use href="#trash"/></svg></button>
+    </article>
+  </template>
+
+  <dialog id="settings" aria-labelledby="settings-title">
+    <form id="settings-form">
+      <h2 id="settings-title">按键设置</h2>
+      <section class="panel map">
+        <div class="row"><label class="switch-row"><input type="checkbox" role="switch" id="enabled">远控 macOS 按键映射</label><button type="button" class="subtle" id="reset">还原默认按键</button></div>
+        <label class="row"><span id="meta-label">Win 键</span><select id="meta"></select></label>
+        <label class="row"><span id="alt-label">Alt 键</span><select id="alt"></select></label>
+        <label class="row">Ctrl 键<select id="control"></select></label>
+      </section>
+      <p>选择已占用的键会自动对调。请关闭网页内的 Ctrl / Cmd 互换。</p>
+      <label class="row lock">远程画面全屏时接管更多系统快捷键<input type="checkbox" id="lock" role="switch"></label>
+      <p>点击远程画面工具栏的「全屏」后生效，最大化窗口不算。需浏览器支持。Windows 的 Win 键和 Alt+Tab 不受此开关影响。</p>
+      <p>卡键时按 <kbd>Ctrl + Alt + Shift + K</kbd> 释放远端按键和鼠标。全屏时也会切换快捷键接管状态。</p>
+      <div class="actions"><button type="button" id="cancel-settings">取消</button><button class="primary">保存设置</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
