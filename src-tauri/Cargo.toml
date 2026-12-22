@@ -1,6 +1,6 @@
 [package]
 name = "tailremote-client"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 publish = false
 
@@ -11,7 +11,7 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:webview2-com", "dep:windows-core"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tao", "dep:webview2-com", "dep:windows-core"]
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true, features = [] }
@@ -26,6 +26,7 @@ tokio = { version = "1", features = ["macros", "process", "rt", "sync", "time"] 
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
+tao = { version = "0.38", default-features = false, optional = true }
 webview2-com = { version = "0.39", optional = true }
 windows-core = { version = "0.62", optional = true }
 windows-sys = { version = "0.61", features = [

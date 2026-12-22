@@ -1,6 +1,7 @@
-//! Keep system shortcuts on a Win32 message loop independent of WebView2.
+//! Route physical keys for the focused remote desktop independently of WebView2.
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::HashMap,
     io::{self, Read, Write},
     net::SocketAddr,
     os::windows::io::AsRawHandle,
@@ -12,6 +13,7 @@ use std::{
     },
 };
 use tailremote_client::discovery::vpn_http_endpoint;
+use tao::keyboard::KeyCode;
 use webview2_com::{
     take_pwstr,
     Microsoft::Web::WebView2::Win32::{
@@ -30,11 +32,14 @@ use windows_sys::Win32::{
         Threading::GetCurrentThreadId,
     },
     UI::{
-        Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LWIN, VK_RWIN, VK_TAB},
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, MapVirtualKeyW, MAPVK_VK_TO_VSC_EX, VK_CONTROL, VK_MENU, VK_NUMLOCK,
+            VK_PACKET, VK_PAUSE, VK_RSHIFT, VK_SHIFT, VK_SNAPSHOT,
+        },
         WindowsAndMessaging::{
             CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
             PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION,
-            HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_UP, MSG, PM_NOREMOVE, WH_KEYBOARD_LL,
+            HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, MSG, PM_NOREMOVE, WH_KEYBOARD_LL,
             WM_APP, WM_QUIT,
         },
     },
@@ -42,67 +47,118 @@ use windows_sys::Win32::{
 
 const FOCUS: u32 = WM_APP + 1;
 const KEY_EDGE: u32 = WM_APP + 2;
-const CAPTURE_KEYS: [u16; 3] = [VK_LWIN, VK_RWIN, VK_TAB];
-const CODES: [&str; 3] = ["MetaLeft", "MetaRight", "Tab"];
+const RELEASE: u32 = WM_APP + 3;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Key {
-    Idle,
     AlreadyDown,
     Forwarded,
+    Released,
 }
 
-// Windows invokes the callback on the installing thread. No locks, WebView
-// calls or other keys in that path. Alt itself stays on the normal WebView path.
+// The installing thread owns the pressed keys. No pipe, WebView or disk I/O in the hook.
 thread_local! {
     static OWNER: Cell<usize> = const { Cell::new(0) };
     static FOCUS_ID: Cell<usize> = const { Cell::new(0) };
-    static KEYS: Cell<[Key; 3]> = const { Cell::new([Key::Idle; 3]) };
+    static KEYS: RefCell<HashMap<KeyCode, Key>> = RefCell::new(HashMap::with_capacity(256));
 }
 
 fn foreground(hwnd: usize) -> bool {
     hwnd != 0 && unsafe { GetForegroundWindow() } as usize == hwnd
 }
 
-fn transition(key: &mut Key, down: bool, capture: bool, enqueue: impl FnOnce() -> bool) -> bool {
-    match (*key, down) {
-        // A press that started locally must also finish locally, even after focus changes.
-        (Key::AlreadyDown, _) | (Key::Idle, false) => {
-            if !down {
-                *key = Key::Idle;
-            }
-            false
-        }
-        (Key::Forwarded, true) => true,
-        (Key::Idle, true) if !capture => {
-            *key = Key::AlreadyDown;
-            false
-        }
-        _ => {
-            if !enqueue() {
-                *key = Key::Idle;
-                return false;
-            }
-            *key = if down { Key::Forwarded } else { Key::Idle };
-            true
-        }
+fn scan_code(key: &KBDLLHOOKSTRUCT) -> u32 {
+    // NumLock/Pause and PrintScreen/Multiply share scan codes on some keyboards.
+    match key.vkCode as u16 {
+        VK_PACKET => 0, // Unicode input, not a physical key.
+        VK_NUMLOCK => 0xe045,
+        VK_PAUSE => 0x45,
+        VK_SNAPSHOT => 0xe037,
+        VK_RSHIFT => 0x36,
+        _ if key.scanCode == 0 => unsafe { MapVirtualKeyW(key.vkCode, MAPVK_VK_TO_VSC_EX) },
+        _ if key.flags & LLKHF_EXTENDED != 0 => 0xe000 | (key.scanCode & 0xff),
+        _ => key.scanCode,
     }
 }
 
+fn begin_capture() {
+    // A press that started in another window must also finish locally.
+    let mut keys = HashMap::with_capacity(256);
+    for vk in 8..=254u16 {
+        if matches!(vk, VK_CONTROL | VK_SHIFT | VK_MENU)
+            || unsafe { GetAsyncKeyState(vk.into()) } >= 0
+        {
+            continue;
+        }
+        let scan = scan_code(&KBDLLHOOKSTRUCT {
+            vkCode: vk.into(),
+            ..Default::default()
+        });
+        keys.insert(KeyCode::from_scancode(scan), Key::AlreadyDown);
+    }
+    KEYS.replace(keys);
+}
+
 fn intercept(key: &KBDLLHOOKSTRUCT) -> bool {
-    let Some(slot) = CAPTURE_KEYS.iter().position(|&vk| vk as u32 == key.vkCode) else {
+    use KeyCode::*;
+    let scan = scan_code(key);
+    let code = KeyCode::from_scancode(scan);
+    if matches!(code, Unidentified(_)) {
         return false;
-    };
+    }
     let down = key.flags & LLKHF_UP == 0;
-    let mut keys = KEYS.get();
-    // Decide on keydown only. Tab-up still belongs to the remote if Alt was released first.
-    let capture = CAPTURE_KEYS[slot] != VK_TAB || key.flags & LLKHF_ALTDOWN != 0;
-    let edge = ((slot as isize) << 1) | (down as isize);
-    let handled = transition(&mut keys[slot], down, capture, || unsafe {
-        PostThreadMessageW(GetCurrentThreadId(), KEY_EDGE, FOCUS_ID.get(), edge) != 0
-    });
-    KEYS.set(keys);
-    handled
+    KEYS.with_borrow_mut(|keys| {
+        let previous = if down {
+            keys.get(&code).copied()
+        } else {
+            keys.remove(&code)
+        };
+        match previous {
+            Some(Key::AlreadyDown) => return false,
+            Some(Key::Released) => return true, // Drain repeats and keyup after emergency release.
+            None if !down => return false,
+            _ => (),
+        }
+        let repeat = down && previous.is_some();
+        // Suppressed modifiers never reach Windows' keyboard state. Use our own edges.
+        let held = |left, right| {
+            [left, right]
+                .iter()
+                .any(|k| keys.get(k) == Some(&Key::Forwarded))
+        };
+        let release = code == KeyK
+            && down
+            && !repeat
+            && held(ControlLeft, ControlRight)
+            && held(AltLeft, AltRight)
+            && held(ShiftLeft, ShiftRight)
+            && !held(SuperLeft, SuperRight);
+        let message = if release { RELEASE } else { KEY_EDGE };
+        let edge = ((scan as isize) << 2) | ((repeat as isize) << 1) | down as isize;
+        if unsafe { PostThreadMessageW(GetCurrentThreadId(), message, FOCUS_ID.get(), edge) } == 0 {
+            return false;
+        }
+        if down {
+            keys.insert(code, Key::Forwarded);
+        }
+        if release {
+            for state in keys.values_mut() {
+                if *state == Key::Forwarded {
+                    *state = Key::Released;
+                }
+            }
+        }
+        true
+    })
+}
+
+fn dom_code(scan: u32) -> Option<String> {
+    match KeyCode::from_scancode(scan) {
+        KeyCode::Unidentified(_) => None,
+        KeyCode::SuperLeft => Some("MetaLeft".into()),
+        KeyCode::SuperRight => Some("MetaRight".into()),
+        code => Some(code.to_string()),
+    }
 }
 
 unsafe extern "system" fn filter(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -119,6 +175,7 @@ unsafe extern "system" fn filter(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
 enum Reply {
     Status { id: usize, error: u32 },
     Key { id: usize, edge: usize },
+    Release { id: usize },
 }
 
 pub fn worker() -> io::Result<()> {
@@ -165,10 +222,17 @@ pub fn worker() -> io::Result<()> {
         while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
             let requested = match msg.message {
                 FOCUS => msg.wParam,
-                KEY_EDGE if !hook.is_null() && msg.wParam == FOCUS_ID.get() && foreground(hwnd) => {
-                    send(Reply::Key {
-                        id: msg.wParam,
-                        edge: msg.lParam as usize,
+                KEY_EDGE | RELEASE
+                    if !hook.is_null() && msg.wParam == FOCUS_ID.get() && foreground(hwnd) =>
+                {
+                    let id = msg.wParam;
+                    send(if msg.message == RELEASE {
+                        Reply::Release { id }
+                    } else {
+                        Reply::Key {
+                            id,
+                            edge: msg.lParam as usize,
+                        }
                     })?;
                     continue;
                 }
@@ -179,18 +243,13 @@ pub fn worker() -> io::Result<()> {
                     UnhookWindowsHookEx(hook);
                     hook = ptr::null_mut();
                     FOCUS_ID.set(0);
+                    KEYS.with_borrow_mut(HashMap::clear);
                 }
                 continue;
             }
             if hook.is_null() || requested != FOCUS_ID.get() {
                 FOCUS_ID.set(requested);
-                KEYS.set(CAPTURE_KEYS.map(|key| {
-                    if GetAsyncKeyState(key as i32) < 0 {
-                        Key::AlreadyDown
-                    } else {
-                        Key::Idle
-                    }
-                }));
+                begin_capture();
             }
             if hook.is_null() {
                 hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(filter), module, 0);
@@ -258,10 +317,13 @@ pub fn attach(
             for reply in replies {
                 let script = match reply {
                     Ok(Reply::Key { id, edge }) => {
-                        let Some(code) = CODES.get(edge >> 1) else { continue; };
+                        if !receiver_active.load(Ordering::Relaxed) || !foreground(hwnd) { continue; }
+                        let Some(code) = dom_code((edge >> 2) as u32) else { continue; };
                         let down = edge & 1 != 0;
-                        format!("window.dispatchEvent(new CustomEvent('tr:win',{{detail:{{id:{id},code:'{code}',down:{down}}}}}))")
+                        let repeat = edge & 2 != 0;
+                        format!("window.dispatchEvent(new CustomEvent('tr:win',{{detail:{{id:{id},code:'{code}',down:{down},repeat:{repeat}}}}}))")
                     }
+                    Ok(Reply::Release { id }) => format!("window.dispatchEvent(new CustomEvent('tr:win-release',{{detail:{id}}}))"),
                     Ok(Reply::Status { id, error }) => format!("window.dispatchEvent(new CustomEvent('tr:win-status',{{detail:{{id:{id},error:{error}}}}}))"),
                     Err(_) => break,
                 };
@@ -278,7 +340,10 @@ pub fn attach(
     let stop = write.clone();
     let window = viewer.clone();
     viewer.on_window_event(move |event| match event {
-        tauri::WindowEvent::Focused(false) => stop(0),
+        tauri::WindowEvent::Focused(false) => {
+            stop(0);
+            let _ = window.eval("window.dispatchEvent(new Event('tr:win-blur'))");
+        }
         tauri::WindowEvent::Focused(true) => {
             let _ = window.eval("window.dispatchEvent(new Event('tr:win-sync'))");
         }
@@ -356,7 +421,13 @@ pub fn attach(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::PM_REMOVE;
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::{
+            VK_A, VK_F4, VK_K, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_RCONTROL, VK_RETURN, VK_RMENU,
+            VK_RWIN, VK_SPACE, VK_TAB,
+        },
+        WindowsAndMessaging::PM_REMOVE,
+    };
 
     #[test]
     fn clipboard_grant_requires_the_active_foreground_tunnel_and_exact_port() {
@@ -383,68 +454,131 @@ mod tests {
         }
     }
 
-    #[test]
-    fn win_and_alt_tab_are_consumed_once_and_queued_with_their_focus_id() {
+    fn start() {
         // Only the test thread's private message queue; no hook or system input.
         let mut msg = MSG::default();
         unsafe { PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_NOREMOVE) };
         FOCUS_ID.set(42);
-        let edge = |vk: u16, flags| {
-            intercept(&KBDLLHOOKSTRUCT {
-                vkCode: vk.into(),
-                flags,
-                ..Default::default()
-            })
-        };
-        assert!(!edge(VK_TAB, 0));
-        assert!(!edge(VK_TAB, LLKHF_UP));
-        for vk in [VK_LWIN, VK_RWIN, VK_TAB] {
-            let flags = if vk == VK_TAB { LLKHF_ALTDOWN } else { 0 };
-            assert!(edge(vk, flags));
-            assert!(edge(vk, flags));
-            assert!(edge(vk, LLKHF_UP));
-        }
+        KEYS.with_borrow_mut(HashMap::clear);
+    }
+
+    fn edge(vk: u16, scan: u32, flags: u32) -> bool {
+        intercept(&KBDLLHOOKSTRUCT {
+            vkCode: vk.into(),
+            scanCode: scan,
+            flags,
+            ..Default::default()
+        })
+    }
+
+    fn drain() -> Vec<String> {
+        let mut msg = MSG::default();
         let mut events = Vec::new();
-        while unsafe { PeekMessageW(&mut msg, ptr::null_mut(), KEY_EDGE, KEY_EDGE, PM_REMOVE) } != 0
+        while unsafe { PeekMessageW(&mut msg, ptr::null_mut(), KEY_EDGE, RELEASE, PM_REMOVE) } != 0
         {
             assert_eq!(msg.wParam, 42);
-            events.push((CODES[(msg.lParam as usize) >> 1], msg.lParam & 1 != 0));
+            if msg.message == RELEASE {
+                events.push("release".into());
+            } else {
+                let code = dom_code((msg.lParam >> 2) as u32).unwrap();
+                let action = match msg.lParam & 3 {
+                    0 => "up",
+                    1 => "down",
+                    3 => "repeat",
+                    _ => panic!(),
+                };
+                events.push(format!("{code}:{action}"));
+            }
         }
+        events
+    }
+
+    #[test]
+    fn captures_plain_keys_and_chords_in_physical_order_without_os_modifier_flags() {
+        start();
+        for (vk, scan, flags, name) in [
+            (VK_LCONTROL, 0x1d, 0, "ControlLeft"),
+            (VK_LMENU, 0x38, 0, "AltLeft"),
+            (VK_RCONTROL, 0x1d, LLKHF_EXTENDED, "ControlRight"),
+            (VK_RMENU, 0x38, LLKHF_EXTENDED, "AltRight"),
+            (VK_LWIN, 0x5b, LLKHF_EXTENDED, "MetaLeft"),
+            (VK_RWIN, 0x5c, LLKHF_EXTENDED, "MetaRight"),
+        ] {
+            assert!(edge(vk, scan, flags));
+            assert!(edge(VK_SPACE, 0x39, 0));
+            assert!(edge(vk, scan, flags | LLKHF_UP));
+            assert!(edge(VK_SPACE, 0x39, LLKHF_UP));
+            assert_eq!(
+                drain().join(" "),
+                format!("{name}:down Space:down {name}:up Space:up")
+            );
+        }
+        for (vk, scan, flags, name) in [
+            (VK_TAB, 0x0f, 0, "Tab"),
+            (VK_A, 0x1e, 0, "KeyA"),
+            (VK_F4, 0x3e, 0, "F4"),
+            (VK_RETURN, 0x1c, LLKHF_EXTENDED, "NumpadEnter"),
+            (VK_RETURN, 0x1c, 0, "Enter"),
+            (VK_NUMLOCK, 0x45, 0, "NumLock"),
+            (VK_PAUSE, 0x45, 0, "Pause"),
+            (VK_SPACE, 0, 0, "Space"),
+        ] {
+            assert!(edge(vk, scan, flags));
+            assert!(edge(vk, scan, flags));
+            assert!(edge(vk, scan, flags | LLKHF_UP));
+            assert_eq!(
+                drain().join(" "),
+                format!("{name}:down {name}:repeat {name}:up")
+            );
+        }
+    }
+
+    #[test]
+    fn local_keys_finish_locally_and_unmappable_input_falls_back_to_the_viewer() {
+        start();
+        KEYS.with_borrow_mut(|keys| keys.insert(KeyCode::AltLeft, Key::AlreadyDown));
+        assert!(!edge(VK_LMENU, 0x38, 0));
+        assert!(!edge(VK_LMENU, 0x38, LLKHF_UP));
+        assert!(!edge(VK_A, 0x1e, LLKHF_UP));
+        assert!(!edge(VK_PACKET, 0x1e, 0));
+        assert!(drain().is_empty());
+        assert!(edge(VK_LMENU, 0x38, 0));
+        assert!(edge(VK_TAB, 0x0f, 0));
+        assert!(edge(VK_LMENU, 0x38, LLKHF_UP));
+        assert!(edge(VK_TAB, 0x0f, LLKHF_UP));
         assert_eq!(
-            events,
-            [
-                ("MetaLeft", true),
-                ("MetaLeft", false),
-                ("MetaRight", true),
-                ("MetaRight", false),
-                ("Tab", true),
-                ("Tab", false),
-            ]
+            drain(),
+            ["AltLeft:down", "Tab:down", "AltLeft:up", "Tab:up"]
         );
     }
 
     #[test]
-    fn local_keys_finish_locally_and_repeats_are_not_resent() {
-        let mut key = Key::AlreadyDown;
-        assert!(!transition(&mut key, true, true, || panic!()));
-        assert!(!transition(&mut key, false, true, || panic!()));
-        assert!(!transition(&mut key, true, true, || false));
-        assert!(transition(&mut key, true, true, || true));
-        assert!(transition(&mut key, true, true, || panic!()));
-        assert!(transition(&mut key, false, true, || true));
-        assert!(!transition(&mut key, false, true, || panic!()));
-    }
-
-    #[test]
-    fn tab_ownership_is_fixed_on_press_even_if_alt_changes() {
-        let mut tab = Key::Idle;
-        // Plain Tab, then Alt pressed while Tab is still held.
-        assert!(!transition(&mut tab, true, false, || panic!()));
-        assert!(!transition(&mut tab, true, true, || panic!()));
-        assert!(!transition(&mut tab, false, true, || panic!()));
-        // Alt+Tab, then release Alt before releasing Tab.
-        assert!(transition(&mut tab, true, true, || true));
-        assert!(transition(&mut tab, false, false, || true));
-        assert!(!transition(&mut tab, true, false, || panic!()));
+    fn emergency_chord_releases_once_and_consumes_held_keys_until_up() {
+        start();
+        let keys = [
+            (VK_RCONTROL, 0x1d, LLKHF_EXTENDED),
+            (VK_LMENU, 0x38, 0),
+            (VK_RSHIFT, 0x36, 0),
+            (VK_K, 0x25, 0),
+        ];
+        for (vk, scan, flags) in keys {
+            assert!(edge(vk, scan, flags));
+        }
+        assert!(edge(VK_K, 0x25, 0));
+        for (vk, scan, flags) in keys {
+            assert!(edge(vk, scan, flags | LLKHF_UP));
+        }
+        assert_eq!(
+            drain(),
+            [
+                "ControlRight:down",
+                "AltLeft:down",
+                "ShiftRight:down",
+                "release"
+            ]
+        );
+        assert!(edge(VK_K, 0x25, 0));
+        assert!(edge(VK_K, 0x25, LLKHF_UP));
+        assert_eq!(drain(), ["KeyK:down", "KeyK:up"]);
     }
 }

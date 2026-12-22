@@ -1,6 +1,7 @@
 const $ = id => document.getElementById(id);
 const { invoke, Channel } = window.__TAURI__.core;
 const isMac = navigator.platform.startsWith('Mac');
+const isWindows = navigator.platform.startsWith('Win');
 const defaults = isMac ? ['Meta', 'Alt', 'Control'] : ['Alt', 'Meta', 'Control'];
 const selects = ['meta', 'alt', 'control'].map($);
 const states = { online: '在线', offline: '不可达', unknown: '未识别' };
@@ -16,6 +17,8 @@ function load(key, fallback) {
 const saved = new Map(load('hosts', []));
 let keyboard = load('keyboard', { mapping: defaults, enabled: true, lockFullscreen: true });
 $('vpn').checked = load('vpn', true);
+$('native-keys').hidden = !isWindows;
+$('fullscreen-keys').hidden = isWindows;
 
 function message(id, text) {
   $(id).textContent = text;

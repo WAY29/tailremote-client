@@ -2954,13 +2954,14 @@ dependencies = [
 
 [[package]]
 name = "tailremote-client"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "futures-util",
  "mdns-sd",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "tao",
  "tauri",
  "tauri-build",
  "tokio",

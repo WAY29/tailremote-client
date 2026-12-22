@@ -8,8 +8,12 @@
   const requestLock = navigator.keyboard?.lock?.bind(navigator.keyboard);
   const modifiers = ['Meta', 'Alt', 'Control'];
   const held = new Set();
-  const holding = name => held.has(`${name}Left`) || held.has(`${name}Right`);
+  const nativeKeys = new Set();
+  const holding = (name, keys = held) => keys.has(`${name}Left`) || keys.has(`${name}Right`);
+  const modifierCode = /^(Meta|Alt|Control|Shift)(Left|Right)$/;
   const flagsByKey = { Meta: 'metaKey', Alt: 'altKey', Control: 'ctrlKey', Shift: 'shiftKey' };
+  let capsLock = false;
+  let releaseKeyDown = false;
   let host;
   let winFocus = false;
   let focusId = 0;
@@ -19,18 +23,23 @@
     return stage && connection?.hidden && !document.getElementById('panel')?.open;
   }
 
+  // The viewer briefly focuses a hidden paste catcher inside the stage on Ctrl+V.
+  function pasteCatcher(target) {
+    return target?.isContentEditable && target.getAttribute('aria-hidden') === 'true' && stage.contains(target);
+  }
+
   function ownsWin() {
-    // Match the viewer's fallbackHardwareKey when no control owns the keyboard.
     const target = document.activeElement;
     return host && inSession() && !document.hidden && document.hasFocus()
-      && (target === stage || target === document.body || target === document.documentElement);
+      && (target === stage || target === document.body || target === document.documentElement
+        || pasteCatcher(target) || target?.matches?.('#toolbar button'));
   }
 
   function reportWin(status) {
     clearTimeout(winTimer);
     if (status === winStatus) return;
     winStatus = status;
-    if (status) notify(`Win / Alt+Tab 未接管（${status}）`);
+    if (status) notify(`键盘未接管（${status}）`);
   }
 
   function syncWin(active = Boolean(ownsWin()), recheck = false) {
@@ -38,6 +47,10 @@
     clearTimeout(winTimer);
     if (active && !winFocus) focusId++;
     winFocus = active;
+    if (!active) {
+      nativeKeys.clear();
+      winStatus = undefined;
+    }
     const message = `tr:win:focus:${active ? focusId : 0}`;
     host.postMessage(message);
     if (!active) return;
@@ -57,6 +70,11 @@
       if (event.data === 'tr:win:ready') recheck();
     });
     window.addEventListener('tr:win-sync', recheck);
+    window.addEventListener('tr:win-blur', () => {
+      if (!winFocus) return;
+      syncWin(false);
+      releaseKeys();
+    });
     window.addEventListener('tr:win-stopped', () => {
       winFocus = false;
       host = null;
@@ -66,15 +84,31 @@
     window.addEventListener('tr:win-status', ({ detail: { id, error } }) => {
       if (id === focusId && winFocus && ownsWin()) reportWin(error ? `Windows 错误 ${error}` : 0);
     });
-    window.addEventListener('tr:win', ({ detail: { id, code, down } }) => {
+    window.addEventListener('tr:win-release', event => {
+      if (event.detail === focusId && winFocus) releaseShortcut();
+    });
+    window.addEventListener('tr:win', ({ detail: { id, code, down, repeat = false } }) => {
       if (id !== focusId || !winFocus || !ownsWin()) return;
-      const tab = code === 'Tab';
-      if (!tab && code !== 'MetaLeft' && code !== 'MetaRight') return;
-      if (down && document.activeElement !== stage) stage.focus({ preventScroll: true });
+      if (down) {
+        if (repeat !== nativeKeys.has(code)) return;
+        nativeKeys.add(code);
+        if (code === 'CapsLock' && !repeat) capsLock = !capsLock;
+        if (document.activeElement !== stage && !pasteCatcher(document.activeElement)) {
+          stage.focus({ preventScroll: true });
+        }
+      } else if (!nativeKeys.delete(code)) return;
+      const mod = modifierCode.exec(code);
+      // A modifier may have arrived through the WebView just before capture started.
+      const active = name => ['Left', 'Right'].some(side => {
+        const key = name + side;
+        return key === code ? down : held.has(key);
+      });
       stage.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {
-        code, key: tab ? 'Tab' : 'Meta', location: tab ? 0 : code === 'MetaLeft' ? 1 : 2,
-        metaKey: !tab && down, altKey: (tab && down) || holding('Alt'),
-        ctrlKey: holding('Control'), shiftKey: holding('Shift'), bubbles: true, cancelable: true,
+        code, key: mod?.[1] ?? code, repeat, bubbles: true, cancelable: true,
+        location: mod ? (mod[2] === 'Left' ? 1 : 2) : code.startsWith('Numpad') ? 3 : 0,
+        metaKey: active('Meta'), altKey: active('Alt'),
+        ctrlKey: active('Control'), shiftKey: active('Shift'),
+        modifierCapsLock: capsLock,
       }));
     });
     stage.addEventListener('pointerdown', recheck);
@@ -83,7 +117,9 @@
     document.addEventListener('focusout', event => {
       if (!event.relatedTarget) queueMicrotask(() => syncWin());
     });
-    stage.addEventListener('blur', () => syncWin(false));
+    stage.addEventListener('blur', event => {
+      if (!pasteCatcher(event.relatedTarget)) syncWin(false);
+    });
     syncWin();
   }
 
@@ -187,14 +223,24 @@
     if (stage) window.dispatchEvent(new Event('blur'));
   }
 
+  function releaseShortcut() {
+    releaseKeys();
+    if (host || !document.fullscreenElement || !requestLock) {
+      notify('已请求释放远端按键和鼠标');
+    } else {
+      locked = !locked;
+      syncLock(true);
+    }
+  }
+
   function reconcileModifiers(event) {
     // A system shortcut may consume keyup without moving focus. Only repair a
     // missing release when the next physical chord actually contradicts it.
     if (!held.size || event.isComposing || !['keydown', 'mousedown', 'wheel'].includes(event.type)) return;
     for (const code of held) {
       const key = code.replace(/(Left|Right)$/, '');
-      if ((winFocus && winStatus === 0 && key === 'Meta') || event[flagsByKey[key]] !== false) continue;
-      held.delete(code);
+      if (nativeKeys.has(code) || event[flagsByKey[key]] !== false) continue;
+      // The keyup handler removes it; deleting here would trip duplicate suppression.
       stage.dispatchEvent(new KeyboardEvent('keyup', { key, code, bubbles: true, cancelable: true }));
     }
   }
@@ -203,18 +249,20 @@
     if (!inSession()) return;
     const fallback = event.target === document.body || event.target === document.documentElement;
     if (!fallback && !stage.contains(event.target)) return;
-    const match = /^(Meta|Alt|Control|Shift)(Left|Right)$/.exec(event.code);
+    const match = modifierCode.exec(event.code);
+    if (event.isTrusted && nativeKeys.has(event.code)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     if (match) {
       const down = event.type === 'keydown';
-      if (winFocus && match[1] === 'Meta' && held.has(event.code) === down) {
+      if (winFocus && held.has(event.code) === down) {
         event.preventDefault();
         event.stopImmediatePropagation();
         return;
       }
-      // Our forwarded edges are synthetic. A trusted Win press outside Keyboard
-      // Lock bypassed the filter, even if Windows previously accepted the hook.
-      if (winFocus && match[1] === 'Meta' && down && !event.repeat && event.isTrusted
-          && !(document.fullscreenElement && requestLock && locked)) {
+      if (winFocus && match[1] === 'Meta' && down && !event.repeat && event.isTrusted) {
         reportWin('Win 键仍由本机响应，请重新连接');
       }
       if (down) held.add(event.code);
@@ -222,23 +270,30 @@
     } else {
       reconcileModifiers(event);
     }
-    // A suppressed Win key is absent from the OS modifier flags.
-    if (winFocus && holding('Meta') && !event.metaKey) {
-      Object.defineProperty(event, 'metaKey', { value: true, configurable: true });
-    }
-    if (event.code === 'KeyK' && event.ctrlKey && event.altKey && event.shiftKey) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (event.type === 'keydown' && !event.repeat) {
-        releaseKeys();
-        if (!document.fullscreenElement || !navigator.keyboard?.lock) {
-          notify('已请求释放远端按键和鼠标');
-        } else {
-          locked = !locked;
-          syncLock(true);
+    // Native capture suppresses OS modifier flags, including those on pointer events.
+    if (winFocus && (nativeKeys.size || capsLock)) {
+      for (const name in flagsByKey) {
+        const prop = flagsByKey[name];
+        if (holding(name, nativeKeys) && !event[prop]) {
+          Object.defineProperty(event, prop, { value: true, configurable: true });
         }
       }
-      return;
+      const original = event.getModifierState.bind(event);
+      Object.defineProperty(event, 'getModifierState', { configurable: true,
+        value: name => name === 'CapsLock' ? capsLock : name in flagsByKey ? event[flagsByKey[name]] : original(name),
+      });
+    }
+    // Fallback without native capture. Decide ownership on the initial press, not on keyup.
+    if (event.code === 'KeyK') {
+      const first = event.type === 'keydown' && !event.repeat;
+      if (first) releaseKeyDown = event.ctrlKey && event.altKey && event.shiftKey && !event.metaKey;
+      if (releaseKeyDown) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (first) releaseShortcut();
+        if (event.type === 'keyup') releaseKeyDown = false;
+        return;
+      }
     }
     if (platform !== 'macos' || !settings?.enabled) return;
     if (!match && !event.metaKey && !event.ctrlKey && !event.altKey) return;
@@ -252,7 +307,6 @@
     if (/^Key[CXV]$/.test(event.code) && holding(modifiers[mapping.indexOf('Control')]) && !flag('Meta')) {
       flags[mapping.indexOf('Control')] = false;
     }
-    // Keep the original trusted event (including native paste and IME behavior).
     // Mouse and wheel gestures must see the very same modifier state as keys.
     const props = {
       metaKey: { value: flag('Meta') },
@@ -269,7 +323,7 @@
   }
 
   async function syncLock(showStatus = false) {
-    if (!requestLock) return;
+    if (!requestLock || host) return;
     if (!locked || !document.fullscreenElement || !document.hasFocus() || !inSession()) {
       navigator.keyboard.unlock();
       if (showStatus) notify('已释放键盘');
@@ -312,7 +366,9 @@
     for (const type of ['keydown', 'keyup', 'mousedown', 'mouseup', 'mousemove', 'wheel']) {
       window.addEventListener(type, remap, true);
     }
-    stage.addEventListener('blur', () => held.clear());
+    stage.addEventListener('blur', event => {
+      if (!pasteCatcher(event.relatedTarget)) held.clear();
+    });
     document.addEventListener('visibilitychange', () => {
       syncWin();
       if (document.hidden) {
@@ -339,6 +395,7 @@
     if (requestLock) navigator.keyboard.lock = () => syncLock();
     window.addEventListener('blur', event => {
       held.clear();
+      nativeKeys.clear();
       // releaseKeys() also uses blur to flush the viewer without actually losing focus.
       if (event.isTrusted || !document.hasFocus()) {
         syncWin(false);

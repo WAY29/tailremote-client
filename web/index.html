@@ -77,9 +77,12 @@
         <label class="row">Ctrl 键<select id="control"></select></label>
       </section>
       <p>选择已占用的键会自动对调。请关闭网页内的 Ctrl / Cmd 互换。</p>
-      <label class="row lock">远程画面全屏时接管更多系统快捷键<input type="checkbox" id="lock" role="switch"></label>
-      <p>点击远程画面工具栏的「全屏」后生效，最大化窗口不算。需浏览器支持。Windows 的 Win 键和 Alt+Tab 不受此开关影响。</p>
-      <p>卡键时按 <kbd>Ctrl + Alt + Shift + K</kbd> 释放远端按键和鼠标。全屏时也会切换快捷键接管状态。</p>
+      <p id="native-keys" hidden>远控画面在前台时，键盘输入和快捷键自动发送到远端，无需全屏。要切回本机，请用鼠标点击任务栏或其他窗口。</p>
+      <div id="fullscreen-keys">
+        <label class="row lock">远程画面全屏时接管更多系统快捷键<input type="checkbox" id="lock" role="switch"></label>
+        <p>点击远程画面工具栏的「全屏」后生效，最大化窗口不算。需浏览器支持。全屏时，释放键也会切换快捷键接管状态。</p>
+      </div>
+      <p>按 <kbd>Ctrl + Alt + Shift + K</kbd> 释放远端按键和鼠标。</p>
       <div class="actions"><button type="button" id="cancel-settings">取消</button><button class="primary">保存设置</button></div>
     </form>
   </dialog>

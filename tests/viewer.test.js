@@ -21,11 +21,12 @@ async function viewer(platform = 'macos', keyboard, auth = {}, webview) {
   stage.focus = () => { document.activeElement = stage; document.dispatchEvent(new Event('focusin')); };
   document.activeElement = stage;
   class KeyboardEvent extends Event {
-    constructor(type, { code, key, metaKey = false, ctrlKey = false, altKey = false, shiftKey = false }) {
+    constructor(type, { code, key, metaKey = false, ctrlKey = false, altKey = false, shiftKey = false,
+      repeat = false, location = 0, modifierCapsLock = false }) {
       super(type, { cancelable: true });
-      Object.assign(this, { code, key, metaKey, ctrlKey, altKey, shiftKey });
+      Object.assign(this, { code, key, metaKey, ctrlKey, altKey, shiftKey, repeat, location, modifierCapsLock });
     }
-    getModifierState() { return false; }
+    getModifierState(name) { return name === 'CapsLock' && this.modifierCapsLock; }
   }
   const dom = { stage, connection: { hidden: true, style: {} }, panel: { open: false }, screen: new EventTarget(), ...auth };
   const signals = [];
@@ -53,6 +54,140 @@ async function viewer(platform = 'macos', keyboard, auth = {}, webview) {
   }
   return { send, set, dom, localStorage, window, document, notices, timers, signals, changed };
 }
+
+async function captured(platform = 'macos', keyboard) {
+  const webview = Object.assign(new EventTarget(), { postMessage() {} });
+  const client = await viewer(platform, keyboard, {}, webview);
+  const { window, dom } = client;
+  const events = [];
+  dom.stage.dispatchEvent = event => window.dispatchEvent(event);
+  for (const type of ['keydown', 'keyup']) window.addEventListener(type, e => events.push(e));
+  window.dispatchEvent(new CustomEvent('tr:win-status', { detail: { id: 1, error: 0 } }));
+  const edge = (code, down, repeat = false, id = 1) => window.dispatchEvent(new CustomEvent('tr:win', {
+    detail: { id, code, down, repeat },
+  }));
+  return { ...client, events, edge };
+}
+
+test('all native chords use physical key order and the selected mapping, not Windows flags', async () => {
+  const { edge, events, send } = await captured();
+  for (const [physical, mapped, flag] of [['ControlLeft', 'ControlLeft', 'ctrlKey'],
+    ['AltRight', 'MetaRight', 'metaKey'], ['MetaLeft', 'AltLeft', 'altKey'], ['ShiftRight', 'ShiftRight', 'shiftKey']]) {
+    for (const key of ['Space', 'Tab', 'F4', 'Escape', 'KeyA', 'NumpadEnter', 'ArrowLeft']) {
+      events.length = 0;
+      edge(physical, true);
+      edge(physical, true, true);
+      edge(key, true);
+      edge(key, true, true);
+      assert.equal(send('wheel')[flag], true);
+      assert.equal(send('mousedown')[flag], true);
+      edge(physical, false);
+      edge(key, false);
+      assert.deepEqual(events.map(e => [e.type, e.code, e[flag], e.repeat]), [
+        ['keydown', mapped, true, false], ['keydown', key, true, false], ['keydown', key, true, true],
+        ['keyup', mapped, false, false], ['keyup', key, false, false],
+      ]);
+      if (key === 'NumpadEnter') assert.equal(events[1].location, 3);
+    }
+  }
+});
+
+test('native modifiers survive independent left/right releases, CapsLock and clipboard classification', async () => {
+  const { edge, events, send } = await captured();
+  edge('ControlLeft', true);
+  edge('ControlRight', true);
+  edge('ControlLeft', false);
+  assert.equal(events.at(-1).ctrlKey, true);
+  edge('KeyV', true);
+  assert.equal(events.at(-1).ctrlKey, false); // Control is held on the wire, not a Cmd+V paste.
+  edge('KeyV', false);
+  edge('ControlRight', false);
+  edge('AltLeft', true);
+  edge('KeyV', true);
+  assert.equal(events.at(-1).metaKey, true);
+  edge('KeyV', false);
+  edge('AltLeft', false);
+  edge('CapsLock', true);
+  edge('CapsLock', true, true);
+  edge('CapsLock', false);
+  edge('KeyB', true);
+  assert.equal(events.at(-1).getModifierState('CapsLock'), true);
+  assert.equal(send('wheel').getModifierState('CapsLock'), true);
+});
+
+test('emergency release stays local, cancels held keys and does not arm a second fullscreen keyboard path', async () => {
+  let locks = 0, releases = 0;
+  const { window, document, events, edge, notices } = await captured('macos', {
+    lock: async () => { locks++; }, unlock() {},
+  });
+  document.fullscreenElement = document.body;
+  window.dispatchEvent(new Event('focus'));
+  window.addEventListener('blur', () => releases++);
+  for (const code of ['ControlLeft', 'AltLeft', 'ShiftRight']) edge(code, true);
+  window.dispatchEvent(new CustomEvent('tr:win-release', { detail: 1 }));
+  edge('KeyK', true, true);
+  edge('KeyK', false);
+  edge('ControlLeft', false);
+  edge('KeyB', true);
+  assert.deepEqual(events.map(e => e.code), ['ControlLeft', 'MetaLeft', 'ShiftRight', 'KeyB']);
+  assert.equal(events.at(-1).metaKey || events.at(-1).ctrlKey || events.at(-1).shiftKey, false);
+  assert.match(notices.at(-1), /释放/);
+  assert.equal(locks, 0);
+  assert.equal(releases, 1);
+});
+
+test('changing modifiers while K is held cannot steal a remote keyup or leak a release keyup', async () => {
+  const { send, window } = await viewer();
+  const keys = [];
+  for (const type of ['keydown', 'keyup']) window.addEventListener(type, e => keys.push(e.code));
+  const chord = { ctrlKey: true, altKey: true, shiftKey: true };
+  send('keydown', 'KeyK');
+  send('keyup', 'KeyK', chord);
+  assert.deepEqual(keys, ['KeyK', 'KeyK']);
+  send('keydown', 'KeyK', chord);
+  send('keydown', 'KeyK', { repeat: true });
+  send('keyup', 'KeyK');
+  assert.equal(keys.length, 2);
+});
+
+test('the hidden clipboard catcher keeps the same input generation through Ctrl+V', async () => {
+  const { dom, document, edge, events } = await captured('windows');
+  edge('ControlLeft', true);
+  edge('KeyV', true);
+  const target = { isContentEditable: true, getAttribute: key => key === 'aria-hidden' ? 'true' : null };
+  EventTarget.prototype.dispatchEvent.call(dom.stage, Object.assign(new Event('blur'), { relatedTarget: target }));
+  document.activeElement = target;
+  document.dispatchEvent(new Event('focusin'));
+  edge('KeyV', false);
+  edge('ControlLeft', false);
+  dom.stage.focus();
+  edge('KeyA', true);
+  assert.deepEqual(events.map(e => [e.code, e.ctrlKey]), [
+    ['ControlLeft', true], ['KeyV', true], ['KeyV', true], ['ControlLeft', false], ['KeyA', false],
+  ]);
+});
+
+test('native focus loss drops queued input; login and the settings panel do not receive remote keys', async () => {
+  const { window, dom, document, changed, events, edge } = await captured('windows');
+  edge('AltLeft', true);
+  edge('Space', true);
+  assert.equal(events.at(-1).altKey, true);
+  window.dispatchEvent(new Event('tr:win-blur'));
+  edge('KeyB', true);
+  window.dispatchEvent(new Event('tr:win-sync'));
+  edge('KeyC', true);
+  edge('KeyD', true, false, 2);
+  assert.equal(events.at(-1).altKey, false);
+  dom.connection.hidden = false;
+  changed();
+  edge('KeyE', true, false, 2);
+  dom.connection.hidden = true;
+  dom.panel.open = true;
+  changed();
+  document.activeElement = {};
+  edge('KeyF', true, false, 3);
+  assert.deepEqual(events.map(e => e.code), ['AltLeft', 'Space', 'KeyD']);
+});
 
 test('only a playing remote picture with the connection overlay gone reports success, once', async () => {
   for (const overlayFirst of [true, false]) {
@@ -195,8 +330,7 @@ test('Alt+Tab follows the active mapping, including reverse switching and releas
 });
 
 test('a missed modifier release is repaired before the next chord, not during a long press', async () => {
-  const { send, dom, window } = await viewer();
-  dom.stage.dispatchEvent = event => window.dispatchEvent(event);
+  const { send, window } = await captured();
   const ups = [];
   window.addEventListener('keyup', event => ups.push(event.code));
   send('keydown', 'ControlLeft', { ctrlKey: true });
