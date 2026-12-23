@@ -1,3 +1,45 @@
 [tools]
 node = "24"
 rust = "stable"
+"github:rust-cross/cargo-xwin" = "0.25.0"
+
+[tasks.test]
+description = "Run JavaScript and Rust core tests"
+run = "npm test"
+
+[tasks.build]
+description = "Build the current platform application"
+run = "npm run build"
+
+[tasks.build-portable]
+description = "Build the Windows x64 MSVC portable EXE and copy it to dist"
+run = '''
+set -eu
+
+llvm_rc="$(command -v llvm-rc 2>/dev/null || true)"
+if [ -z "$llvm_rc" ]; then
+  llvm_rc="$(find "${LLVM_CACHE_DIR:-$HOME/.cache/msime-mixed}" -type f -name llvm-rc -print -quit 2>/dev/null || true)"
+fi
+if [ -z "$llvm_rc" ]; then
+  echo "llvm-rc was not found; install LLVM or set LLVM_CACHE_DIR" >&2
+  exit 1
+fi
+llvm_bin="$(dirname "$llvm_rc")"
+if [ -L "$llvm_bin/clang" ]; then
+  rm "$llvm_bin/clang"
+fi
+cargo_xwin_cache="${CARGO_XWIN_CACHE_DIR:-$HOME/.cache/cargo-xwin}"
+if [ -L "$cargo_xwin_cache/clang-cl" ] && [ ! -e "$cargo_xwin_cache/clang-cl" ]; then
+  rm "$cargo_xwin_cache/clang-cl"
+fi
+if [ ! -e "$cargo_xwin_cache/clang-cl" ] && [ -x "$llvm_bin/clang-23" ]; then
+  ln -s "$llvm_bin/clang-23" "$cargo_xwin_cache/clang-cl"
+fi
+export PATH="$cargo_xwin_cache:$llvm_bin:$PATH"
+
+npm run build:portable -- --runner cargo-xwin
+version="$(node -e "console.log(JSON.parse(require('fs').readFileSync('package.json')).version)")"
+mkdir -p dist
+cp "src-tauri/target/x86_64-pc-windows-msvc/release/tailremote-client.exe" \
+  "dist/TailRemote-Client-${version}-windows-x64.exe"
+'''

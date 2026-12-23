@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod download;
 #[cfg(windows)]
 mod win_key;
 
@@ -38,6 +39,12 @@ struct Keyboard {
 
 type KeyboardScript = Mutex<String>;
 type PendingSessions = Mutex<HashMap<String, (String, Channel<String>)>>;
+
+#[tauri::command]
+fn cancel_download(view: tauri::WebviewWindow, id: u64) -> Result<(), String> {
+    view.state::<download::DownloadManager>()
+        .cancel(view.label(), id)
+}
 
 #[tauri::command]
 fn set_keyboard(app: AppHandle, settings: Keyboard) -> Result<(), String> {
@@ -93,6 +100,7 @@ async fn open_session(
     let url = connection_url(&address)?;
     let title = format!("{} · TailRemote", url.host_str().unwrap_or_default());
     let origin = url.origin();
+    let download_origin = origin.ascii_serialization();
     let saved_address = origin.ascii_serialization();
     let label = format!("viewer-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     #[cfg(windows)]
@@ -115,6 +123,10 @@ async fn open_session(
             matches!(next.scheme(), "http" | "https") && next.origin() == origin
         })
         .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_download({
+            let app = app.clone();
+            move |view, event| download::handle(&app, &view, &download_origin, event)
+        })
         .initialization_script(include_str!("viewer.js"))
         .on_page_load(|view, payload| {
             if let PageLoadEvent::Finished = payload.event() {
@@ -196,10 +208,14 @@ fn main() {
         activate_launcher(app);
     }));
     let builder = builder
+        .manage(download::DownloadManager::default())
         .manage(KeyboardScript::default())
         .manage(PendingSessions::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                window
+                    .state::<download::DownloadManager>()
+                    .cancel_owner(window.label());
                 window
                     .state::<PendingSessions>()
                     .lock()
@@ -228,7 +244,8 @@ fn main() {
             open_session,
             session_connected,
             discover,
-            set_keyboard
+            set_keyboard,
+            cancel_download
         ])
         .build(tauri::generate_context!())
         .expect("start TailRemote Client");

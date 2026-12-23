@@ -1,6 +1,6 @@
 [package]
 name = "tailremote-client"
-version = "0.1.10"
+version = "0.1.11"
 edition = "2021"
 publish = false
 
@@ -11,7 +11,7 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:tao", "dep:tauri-plugin-single-instance", "dep:webview2-com", "dep:windows-core"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tao", "dep:tauri-plugin-single-instance", "dep:webview2-com", "dep:windows-core", "dep:rfd"]
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true, features = [] }
@@ -22,8 +22,9 @@ mdns-sd = { version = "0.23", default-features = false, features = ["async"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2.13", optional = true, features = [] }
-tokio = { version = "1", features = ["macros", "process", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
 url = "2"
+rfd = { version = "0.18", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 tao = { version = "0.38", default-features = false, optional = true }

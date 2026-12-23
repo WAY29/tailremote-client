@@ -132,6 +132,76 @@
     setTimeout(() => tip.remove(), 3000);
   }
 
+  function installDownloadUi() {
+    const listen = window.__TAURI__?.event?.listen;
+    if (typeof listen !== 'function' || !document.body?.append) return;
+    const panel = document.createElement('section');
+    panel.setAttribute('aria-label', '下载');
+    panel.style.cssText = 'position:fixed;right:16px;top:16px;width:min(360px,calc(100vw - 32px));padding:10px;background:#182236ee;color:white;border-radius:10px;z-index:2147483646;box-shadow:0 8px 30px #0005;font:13px system-ui;display:none;pointer-events:auto';
+    const rows = new Map();
+    document.body.append(panel);
+
+    const stateText = {
+      queued: '等待下载', probing: '准备下载', downloading: '下载中', retrying: '重试中',
+      completed: '已完成', cancelled: '已取消', failed: '失败',
+    };
+    function formatBytes(bytes) {
+      if (bytes < 1024) return `${Math.round(bytes)} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+      return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    }
+    function render(update) {
+      if (!update || !Number.isInteger(update.id)) return;
+      let row = rows.get(update.id);
+      if (!row) {
+        const wrap = document.createElement('div');
+        wrap.style.cssText = 'padding:6px 0';
+        const top = document.createElement('div');
+        top.style.cssText = 'display:flex;align-items:center;gap:8px';
+        const name = document.createElement('span');
+        name.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.textContent = '取消';
+        cancel.style.cssText = 'border:0;border-radius:5px;padding:2px 7px;color:#182236;background:#fff;cursor:pointer';
+        const track = document.createElement('div');
+        track.style.cssText = 'height:4px;margin-top:5px;background:#ffffff33;border-radius:4px;overflow:hidden';
+        const fill = document.createElement('div');
+        fill.style.cssText = 'height:100%;width:0;background:#8db1ff;transition:width .2s';
+        const meta = document.createElement('div');
+        meta.style.cssText = 'margin-top:3px;color:#c8d2e5;font-size:11px';
+        track.append(fill);
+        top.append(name, cancel);
+        wrap.append(top, track, meta);
+        panel.append(wrap);
+        row = { wrap, name, cancel, fill, meta };
+        rows.set(update.id, row);
+        cancel.onclick = () => window.__TAURI__.core.invoke('cancel_download', { id: update.id }).catch(() => {});
+      }
+      row.name.textContent = update.name || '下载';
+      const total = Number(update.totalBytes) || 0;
+      const completed = Number(update.completedBytes) || 0;
+      row.fill.style.width = total
+        ? `${Math.min(100, completed / total * 100)}%`
+        : update.state === 'completed' ? '100%' : '35%';
+      const pct = total ? ` · ${Math.round(completed / total * 100)}%` : '';
+      const speed = Number(update.speedBytesPerSec) > 0
+        ? ` · ${formatBytes(update.speedBytesPerSec)}/s` : '';
+      row.meta.textContent = update.error || `${stateText[update.state] || update.state}${pct}${speed}`;
+      row.cancel.hidden = !['queued', 'probing', 'downloading', 'retrying'].includes(update.state);
+      panel.style.display = rows.size ? 'block' : 'none';
+      if (['completed', 'cancelled', 'failed'].includes(update.state)) {
+        setTimeout(() => {
+          row.wrap.remove();
+          rows.delete(update.id);
+          if (!rows.size) panel.style.display = 'none';
+        }, update.state === 'failed' ? 12000 : 4000);
+      }
+    }
+    listen('tr:download', event => render(event.payload)).catch(() => {});
+  }
+
   async function detectHost() {
     // On a direct connection /api/status requires the viewer's login cookie.
     if (!inSession() || platform || loading) return;
@@ -346,6 +416,7 @@
     syncLock();
   });
   document.addEventListener('DOMContentLoaded', () => {
+    installDownloadUi();
     stage = document.getElementById('stage');
     connection = document.getElementById('connection');
     const video = document.getElementById('screen');
